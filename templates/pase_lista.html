@@ -1,0 +1,169 @@
+{% extends "base.html" %}
+{% block title %}Pase de Lista Facial | Talleres UPIICSA{% endblock %}
+
+{% block head %}
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.14/dist/face-api.js"></script>
+{% endblock %}
+
+{% block content %}
+<div class="auth-wrapper" style="max-width: 540px;">
+  <div class="card">
+    <h2>Pase de Lista Biométrico</h2>
+
+    {% if error %}
+      <div class="alert alert-danger">{{ error }}</div>
+      <a href="{{ url_for('inicio') }}" class="btn btn-secondary">Volver al inicio</a>
+    {% else %}
+      <div class="alert alert-info" style="margin-bottom:1rem;">
+        <strong>Taller:</strong> {{ sesion_qr.taller }}<br>
+        <strong>Fecha:</strong> {{ sesion_qr.fecha }}<br>
+        <strong>Validación:</strong> face-api.js + MongoDB Atlas
+      </div>
+
+      <div class="form-group">
+        <label for="boletaInput">Boleta (opcional si escaneas sin iniciar sesión; obligatoria para doble validación)</label>
+        <input
+          type="text"
+          id="boletaInput"
+          value="{{ boleta_actual }}"
+          placeholder="Ej. 2023601234"
+          {% if boleta_actual %}readonly{% endif %}
+        >
+      </div>
+
+      <div class="camera-box" id="paseCamBox">
+        <video id="paseVideo" autoplay playsinline></video>
+        <div class="face-guide"></div>
+      </div>
+
+      <div class="inline-form" style="justify-content:center; margin-top:0.9rem;">
+        <button type="button" class="btn btn-primary" id="btnVerificar" disabled onclick="capturarYVerificar()">
+          Cargando modelos...
+        </button>
+        <label class="btn btn-secondary" style="margin:0; cursor:pointer;">
+          Usar Cámara Nativa
+          <input type="file" accept="image/*" capture="user" style="display:none;" onchange="verificarDesdeArchivo(event)">
+        </label>
+      </div>
+
+      <div id="paseResultado" style="margin-top:1rem;">
+        <div class="alert alert-info">Cargando modelos de reconocimiento facial...</div>
+      </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+{% if not error %}
+<script>
+  const MODEL_URL = "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.14/model";
+  const tokenQR = "{{ sesion_qr.token }}";
+  let modelosCargados = false;
+  let paseStream = null;
+
+  async function inicializar() {
+    const resBox = document.getElementById("paseResultado");
+    const btn = document.getElementById("btnVerificar");
+
+    try {
+      await Promise.all([
+        faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+        faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+        faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
+      ]);
+      modelosCargados = true;
+      btn.disabled = false;
+      btn.textContent = "Verificar Rostro y Pasar Lista";
+      resBox.innerHTML = '<div class="alert alert-success">Modelos listos. Centra tu rostro y presiona Verificar.</div>';
+    } catch (e) {
+      resBox.innerHTML = '<div class="alert alert-danger">Error al cargar modelos de face-api.js: ' + e.message + '</div>';
+      return;
+    }
+
+    try {
+      paseStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
+      document.getElementById("paseVideo").srcObject = paseStream;
+    } catch (err) {
+      document.getElementById("paseCamBox").style.display = "none";
+      btn.style.display = "none";
+      resBox.innerHTML =
+        '<div class="alert alert-warning">El navegador bloqueó la cámara en vivo (en celulares requiere HTTPS o ngrok). Usa el botón <strong>Usar Cámara Nativa</strong> para tomar tu selfie y registrar asistencia.</div>';
+    }
+  }
+
+  async function enviarVectorVerificacion(vector) {
+    const resBox = document.getElementById("paseResultado");
+    const boleta = document.getElementById("boletaInput").value.trim();
+    resBox.innerHTML = '<div class="alert alert-info">Comparando vector facial contra BIOMETRICS_DB.patrones...</div>';
+
+    try {
+      const resp = await fetch("/api/biometria/pase-lista", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          token: tokenQR,
+          vector: vector,
+          boleta: boleta
+        })
+      });
+      const data = await resp.json();
+      if (data.ok) {
+        resBox.innerHTML = `<div class="alert alert-success"><strong>¡Listo!</strong> ${data.mensaje}</div>`;
+      } else {
+        resBox.innerHTML = `<div class="alert alert-danger"><strong>No verificado:</strong> ${data.mensaje}</div>`;
+      }
+    } catch (e) {
+      resBox.innerHTML = '<div class="alert alert-danger">Error de conexión con el servidor.</div>';
+    }
+  }
+
+  async function capturarYVerificar() {
+    if (!modelosCargados) return;
+    const resBox = document.getElementById("paseResultado");
+    const video = document.getElementById("paseVideo");
+    resBox.innerHTML = '<div class="alert alert-info">Detectando rostro...</div>';
+
+    const detection = await faceapi
+      .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.45 }))
+      .withFaceLandmarks()
+      .withFaceDescriptor();
+
+    if (!detection) {
+      resBox.innerHTML = '<div class="alert alert-warning">No se detectó tu rostro. Mira de frente a la cámara con buena luz e intenta de nuevo.</div>';
+      return;
+    }
+
+    await enviarVectorVerificacion(Array.from(detection.descriptor));
+  }
+
+  async function verificarDesdeArchivo(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+    const resBox = document.getElementById("paseResultado");
+    if (!modelosCargados) {
+      resBox.innerHTML = '<div class="alert alert-warning">Espera un segundo a que terminen de cargar los modelos...</div>';
+      return;
+    }
+    try {
+      resBox.innerHTML = '<div class="alert alert-info">Analizando rostro de la foto...</div>';
+      const img = await faceapi.bufferToImage(file);
+      const detection = await faceapi
+        .detectSingleFace(img, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.4 }))
+        .withFaceLandmarks()
+        .withFaceDescriptor();
+
+      if (!detection) {
+        resBox.innerHTML = '<div class="alert alert-warning">No se detectó ningún rostro en la foto. Intenta de nuevo mirando de frente.</div>';
+        return;
+      }
+      await enviarVectorVerificacion(Array.from(detection.descriptor));
+    } catch (err) {
+      resBox.innerHTML = '<div class="alert alert-danger">Error analizando imagen: ' + err.message + '</div>';
+    }
+  }
+
+  inicializar();
+</script>
+{% endif %}
+{% endblock %}

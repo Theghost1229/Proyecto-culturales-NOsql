@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block title %}Registro de Alumno | Talleres UPIICSA{% endblock %}
+
+{% block head %}
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.14/dist/face-api.js"></script>
+{% endblock %}
+
+{% block content %}
+<div class="auth-wrapper" style="max-width: 560px;">
+  <div class="card">
+    <h2>Registro de Alumno</h2>
+    <p class="muted" style="margin-bottom: 1rem;">
+      Crea tu expediente en <strong>USERS_DB.alumnos</strong> y opcionalmente registra tu vector facial en <strong>BIOMETRICS_DB.patrones</strong>.
+    </p>
+
+    <form method="POST" action="{{ url_for('registro') }}">
+      <div class="form-group">
+        <label for="boleta">Número de Boleta</label>
+        <input type="text" id="boleta" name="boleta" placeholder="Ej. 2023605555" required>
+      </div>
+      <div class="grid-2" style="gap: 0.75rem;">
+        <div class="form-group">
+          <label for="nombre">Nombre(s)</label>
+          <input type="text" id="nombre" name="nombre" required>
+        </div>
+        <div class="form-group">
+          <label for="apellido">Apellido(s)</label>
+          <input type="text" id="apellido" name="apellido" required>
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="carrera">Carrera</label>
+        <input type="text" id="carrera" name="carrera" placeholder="Ej. Ingeniería en Informática" required>
+      </div>
+      <div class="form-group">
+        <label for="password">Contraseña</label>
+        <input type="password" id="password" name="password" required>
+      </div>
+
+      <input type="hidden" name="vector_facial" id="vector_facial">
+
+      <div style="border: 1px solid var(--slate-200); border-radius: 10px; padding: 0.9rem; margin-bottom: 1rem;">
+        <h3>Registro Biométrico Inicial (Opcional)</h3>
+        <p class="muted">Se extrae un vector de 128 números en tu navegador (no se guarda la foto en la base de datos).</p>
+        <div id="regBioStatus" class="muted" style="margin-top: 0.4rem;"></div>
+        <div class="camera-box" id="camBox" style="display: none;">
+          <video id="video" autoplay playsinline></video>
+          <div class="face-guide"></div>
+        </div>
+        <div class="inline-form" style="margin-top: 0.6rem;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="encenderCamara()">Activar Cámara</button>
+          <button type="button" class="btn btn-success btn-sm" id="btnCapturar" style="display:none;" onclick="capturarVector()">Capturar Rostro</button>
+        </div>
+      </div>
+
+      <button type="submit" class="btn btn-primary" style="width: 100%;">Crear Cuenta</button>
+    </form>
+
+    <p class="muted" style="margin-top: 1rem; text-align: center;">
+      ¿Ya tienes cuenta? <a href="{{ url_for('login') }}" style="color: var(--guinda); font-weight: 600;">Volver al login</a>
+    </p>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const MODEL_URL = "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.14/model";
+  let modelosCargados = false;
+  let stream = null;
+
+  async function asegurarModelos() {
+    if (modelosCargados) return;
+    const status = document.getElementById("regBioStatus");
+    status.textContent = "Cargando modelos de face-api.js (solo tarda unos segundos)...";
+    await Promise.all([
+      faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+      faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+      faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
+    ]);
+    modelosCargados = true;
+    status.textContent = "Modelos listos. Centra tu rostro y presiona Capturar Rostro.";
+  }
+
+  async function encenderCamara() {
+    try {
+      await asegurarModelos();
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
+      const video = document.getElementById("video");
+      video.srcObject = stream;
+      document.getElementById("camBox").style.display = "block";
+      document.getElementById("btnCapturar").style.display = "inline-flex";
+    } catch (e) {
+      document.getElementById("regBioStatus").textContent = "No se pudo acceder a la cámara: " + e.message;
+    }
+  }
+
+  async function capturarVector() {
+    const status = document.getElementById("regBioStatus");
+    const video = document.getElementById("video");
+    status.textContent = "Analizando rostro...";
+    const detection = await faceapi
+      .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.45 }))
+      .withFaceLandmarks()
+      .withFaceDescriptor();
+
+    if (!detection) {
+      status.textContent = "No se detectó tu rostro con claridad. Acércate con buena luz e intenta de nuevo.";
+      return;
+    }
+
+    document.getElementById("vector_facial").value = JSON.stringify(Array.from(detection.descriptor));
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    document.getElementById("camBox").style.display = "none";
+    document.getElementById("btnCapturar").style.display = "none";
+    status.innerHTML = '<span class="badge badge-success">Vector facial capturado y listo para guardar</span>';
+  }
+</script>
+{% endblock %}

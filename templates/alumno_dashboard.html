@@ -1,0 +1,423 @@
+{% extends "base.html" %}
+{% block title %}Panel del Alumno | Talleres UPIICSA{% endblock %}
+
+{% block head %}
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.14/dist/face-api.js"></script>
+{% endblock %}
+
+{% block content %}
+<div class="grid-2">
+  <!-- Perfil y Biometría con face-api.js -->
+  <div class="card">
+    <div class="flex-between">
+      <h2>Mi Perfil Biométrico</h2>
+      {% if biometria_lista %}
+        <span class="badge badge-success">Enrolado (face-api.js)</span>
+      {% else %}
+        <span class="badge badge-warning">Pendiente de registro facial</span>
+      {% endif %}
+    </div>
+    <p><strong>Boleta:</strong> {{ alumno._id }}</p>
+    <p><strong>Nombre:</strong> {{ alumno.nombre }} {{ alumno.apellido }}</p>
+    <p><strong>Carrera:</strong> {{ alumno.carrera }}</p>
+    {% if biometria_lista %}
+      <p class="muted" style="margin-top:0.35rem;">Patrón en Atlas: Vector de 128 puntos (~1.5 KB en BIOMETRICS_DB.patrones)</p>
+    {% endif %}
+
+    <hr style="border:none; border-top:1px solid var(--slate-200); margin: 1rem 0;">
+    <h3>{% if biometria_lista %}Actualizar{% else %}Registrar{% endif %} mi rostro (face-api.js)</h3>
+    <p class="muted">El análisis ocurre en tu navegador y solo guarda 128 números en MongoDB Atlas (sin guardar fotos).</p>
+
+    <div class="camera-box" id="bioCamBox" style="display:none;">
+      <video id="bioVideo" autoplay playsinline></video>
+      <div class="face-guide"></div>
+    </div>
+
+    <div class="inline-form" style="margin-top: 0.75rem;">
+      <button type="button" class="btn btn-primary btn-sm" onclick="iniciarCamaraBio()">Abrir Cámara</button>
+      <button type="button" class="btn btn-success btn-sm" id="btnGuardarRostro" style="display:none;" onclick="capturarYEnrolar()">Capturar y Guardar</button>
+      <label class="btn btn-secondary btn-sm" style="margin:0; cursor:pointer;">
+        Subir / Cámara Celular
+        <input type="file" accept="image/*" capture="user" style="display:none;" onchange="enrolarDesdeArchivo(event)">
+      </label>
+    </div>
+    <div id="bioResultado" style="margin-top:0.75rem;"></div>
+  </div>
+
+  <!-- Escáner QR de Pase de Lista -->
+  <div class="card">
+    <h2>Escanear QR de Pase de Lista</h2>
+    <p class="muted" style="margin-bottom:0.8rem;">
+      Escanea el código QR proyectado por tu profesor para ir automáticamente al reconocimiento facial.
+    </p>
+    <div id="qrReader" style="width:100%; max-width:360px; margin:0 auto;"></div>
+    <div class="inline-form" style="margin-top:0.8rem;">
+      <button type="button" class="btn btn-primary btn-sm" onclick="iniciarEscanerQR()">Activar Escáner QR</button>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="detenerEscanerQR()">Detener</button>
+    </div>
+    <div id="qrStatus" class="muted" style="margin-top:0.6rem;"></div>
+  </div>
+</div>
+
+<!-- Servicio de Mensajería en Tiempo Real (Redis Pub/Sub + Listas) -->
+<div class="card">
+  <div class="flex-between" style="margin-bottom:0.75rem;">
+    <div>
+      <h2>Mensajería y Avisos en Tiempo Real</h2>
+      <p class="muted">Conectado mediante Redis Pub/Sub (<code>PUBLISH</code> / <code>PSUBSCRIBE</code>) e historial en Listas (<code>LPUSH</code> / <code>LRANGE</code>).</p>
+    </div>
+    {% if redis_activo %}
+      <span class="badge badge-success">Redis Pub/Sub Activo</span>
+    {% else %}
+      <span class="badge badge-warning">Redis desconectado (Respaldo Atlas)</span>
+    {% endif %}
+  </div>
+
+  <div class="inline-form" style="margin-bottom:0.85rem;">
+    <label for="canalSelect" style="margin:0;">Canal:</label>
+    <select id="canalSelect" style="width:auto; min-width:240px;" onchange="cambiarCanal()">
+      <option value="global">Avisos Globales (UPIICSA)</option>
+      {% for t in mis_talleres %}
+        <option value="taller:{{ t }}">Taller: {{ t }}</option>
+      {% endfor %}
+    </select>
+    <span id="canalInfo" class="muted"></span>
+  </div>
+
+  <div id="chatFeed" class="chat-feed">
+    <p class="muted">Cargando mensajes...</p>
+  </div>
+
+  <form id="chatForm" class="chat-form" onsubmit="enviarMensajeChat(event)">
+    <input type="text" id="chatInput" placeholder="Escribe un mensaje para tu taller..." maxlength="500">
+    <button type="submit" id="chatBtn" class="btn btn-primary btn-sm">Enviar</button>
+  </form>
+  <div id="chatAvisoSoloLectura" class="muted" style="display:none; margin-top:0.4rem;">
+    El canal de Avisos Globales es de solo lectura para alumnos. Selecciona uno de tus talleres para chatear con tu profesor y grupo.
+  </div>
+</div>
+
+<!-- Mis Talleres Inscritos -->
+<div class="card">
+  <h2>Mis Talleres Inscritos ({{ mis_talleres|length }})</h2>
+  {% if mis_talleres %}
+    <div class="grid-3">
+      {% for t in mis_talleres %}
+        <div style="border:1px solid var(--slate-200); border-radius:10px; padding:0.9rem; display:flex; justify-content:space-between; align-items:center;">
+          <strong>{{ t }}</strong>
+          <form method="POST" action="{{ url_for('alumno_baja') }}" onsubmit="return confirm('¿Seguro que deseas darte de baja de {{ t }}?');">
+            <input type="hidden" name="taller" value="{{ t }}">
+            <button type="submit" class="btn btn-danger btn-sm">Baja</button>
+          </form>
+        </div>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p class="muted">Aún no estás inscrito en ningún taller. Elige uno del catálogo de abajo.</p>
+  {% endif %}
+</div>
+
+<!-- Catálogo de Talleres Disponibles -->
+<div class="card">
+  <h2>Catálogo de Talleres Culturales</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Taller</th>
+          <th>Horario</th>
+          <th>Sede</th>
+          <th>Cupo Disponible</th>
+          <th>Acción</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for taller in talleres %}
+        <tr>
+          <td><strong>{{ taller.nombre }}</strong></td>
+          <td>{{ taller.horario }}</td>
+          <td>{{ taller.sede }}</td>
+          <td>
+            {% if taller.cupo_disponible > 0 %}
+              <span class="badge badge-success">{{ taller.cupo_disponible }} / {{ taller.cupo_total }}</span>
+            {% else %}
+              <span class="badge badge-danger">Sin cupo</span>
+            {% endif %}
+          </td>
+          <td>
+            {% if taller.nombre in mis_talleres %}
+              <span class="badge badge-info">Inscrito</span>
+            {% elif taller.cupo_disponible > 0 %}
+              <form method="POST" action="{{ url_for('alumno_inscribir') }}">
+                <input type="hidden" name="taller" value="{{ taller.nombre }}">
+                <button type="submit" class="btn btn-primary btn-sm">Inscribirme</button>
+              </form>
+            {% else %}
+              <button class="btn btn-secondary btn-sm" disabled>Lleno</button>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Historial de Asistencias -->
+<div class="card">
+  <h2>Mi Historial de Asistencias</h2>
+  {% if asistencias %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Fecha</th>
+          <th>Hora</th>
+          <th>Taller</th>
+          <th>Similitud</th>
+          <th>Estado</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for a in asistencias %}
+        <tr>
+          <td>{{ a.fecha }}</td>
+          <td>{{ a.hora }}</td>
+          <td><strong>{{ a.taller }}</strong></td>
+          <td>{{ a.get('similitud_facial', a.get('similitud_aws', '-')) }}%</td>
+          <td><span class="badge badge-success">{{ a.estado }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+    <p class="muted">Todavía no tienes asistencias registradas.</p>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const MODEL_URL = "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.14/model";
+  let modelosCargados = false;
+  let bioStream = null;
+  let html5QrCode = null;
+
+  // --- BIOMETRÍA face-api.js ---
+  async function asegurarModelosBio() {
+    if (modelosCargados) return;
+    const box = document.getElementById("bioResultado");
+    box.innerHTML = '<div class="alert alert-info">Cargando modelos de reconocimiento facial (solo la primera vez)...</div>';
+    await Promise.all([
+      faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+      faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+      faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
+    ]);
+    modelosCargados = true;
+    box.innerHTML = "";
+  }
+
+  async function iniciarCamaraBio() {
+    try {
+      await asegurarModelosBio();
+      bioStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
+      document.getElementById("bioVideo").srcObject = bioStream;
+      document.getElementById("bioCamBox").style.display = "block";
+      document.getElementById("btnGuardarRostro").style.display = "inline-flex";
+    } catch (err) {
+      document.getElementById("bioResultado").innerHTML =
+        '<div class="alert alert-danger">No se pudo abrir la cámara (' + err.message + '). Usa el botón "Subir / Cámara Celular".</div>';
+    }
+  }
+
+  async function enviarVector(vector) {
+    const box = document.getElementById("bioResultado");
+    box.innerHTML = '<div class="alert alert-info">Guardando patrón biométrico en MongoDB Atlas...</div>';
+    try {
+      const resp = await fetch("/api/biometria/enrolar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ vector: vector })
+      });
+      const data = await resp.json();
+      if (data.ok) {
+        box.innerHTML = '<div class="alert alert-success">' + data.mensaje + '</div>';
+        setTimeout(() => location.reload(), 1200);
+      } else {
+        box.innerHTML = '<div class="alert alert-danger">' + data.mensaje + '</div>';
+      }
+    } catch (e) {
+      box.innerHTML = '<div class="alert alert-danger">Error de red al conectar con el servidor.</div>';
+    }
+  }
+
+  async function capturarYEnrolar() {
+    const box = document.getElementById("bioResultado");
+    const video = document.getElementById("bioVideo");
+    box.innerHTML = '<div class="alert alert-info">Extrayendo vector facial de 128 puntos...</div>';
+
+    const detection = await faceapi
+      .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.45 }))
+      .withFaceLandmarks()
+      .withFaceDescriptor();
+
+    if (!detection) {
+      box.innerHTML = '<div class="alert alert-warning">No se detectó ningún rostro claro. Mira de frente con buena luz e intenta de nuevo.</div>';
+      return;
+    }
+
+    if (bioStream) bioStream.getTracks().forEach(t => t.stop());
+    document.getElementById("bioCamBox").style.display = "none";
+    document.getElementById("btnGuardarRostro").style.display = "none";
+    await enviarVector(Array.from(detection.descriptor));
+  }
+
+  async function enrolarDesdeArchivo(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+    const box = document.getElementById("bioResultado");
+    try {
+      await asegurarModelosBio();
+      box.innerHTML = '<div class="alert alert-info">Analizando rostro de la foto...</div>';
+      const img = await faceapi.bufferToImage(file);
+      const detection = await faceapi
+        .detectSingleFace(img, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.4 }))
+        .withFaceLandmarks()
+        .withFaceDescriptor();
+
+      if (!detection) {
+        box.innerHTML = '<div class="alert alert-warning">No se detectó un rostro en la imagen seleccionada.</div>';
+        return;
+      }
+      await enviarVector(Array.from(detection.descriptor));
+    } catch (err) {
+      box.innerHTML = '<div class="alert alert-danger">Error procesando la imagen: ' + err.message + '</div>';
+    }
+  }
+
+  // --- ESCÁNER QR ---
+  function iniciarEscanerQR() {
+    const status = document.getElementById("qrStatus");
+    if (!window.Html5Qrcode) {
+      status.textContent = "No se pudo cargar el lector QR.";
+      return;
+    }
+    html5QrCode = new Html5Qrcode("qrReader");
+    status.textContent = "Apunta la cámara al código QR proyectado por tu profesor...";
+    html5QrCode.start(
+      { facingMode: "environment" },
+      { fps: 10, qrbox: { width: 230, height: 230 } },
+      (decodedText) => {
+        detenerEscanerQR();
+        if (decodedText.includes("/pase-lista/")) {
+          window.location.href = decodedText;
+        } else {
+          status.textContent = "QR leído, pero no pertenece al sistema de pase de lista: " + decodedText;
+        }
+      },
+      () => {}
+    ).catch(err => {
+      status.textContent = "No se pudo abrir la cámara del escáner: " + err;
+    });
+  }
+
+  function detenerEscanerQR() {
+    if (html5QrCode) {
+      html5QrCode.stop().then(() => html5QrCode.clear()).catch(() => {});
+    }
+  }
+
+  // --- MENSAJERÍA EN VIVO (REDIS PUB/SUB + SSE) ---
+  function escaparHtml(str) {
+    const div = document.createElement("div");
+    div.textContent = str || "";
+    return div.innerHTML;
+  }
+
+  function renderMensajeHtml(m) {
+    const clase = m.tipo === "sistema" ? "msg-sistema" : (m.tipo === "aviso" ? "msg-aviso" : "");
+    return `
+      <div class="chat-msg ${clase}">
+        <div class="chat-meta">
+          <span><strong>${escaparHtml(m.remitente_nombre)}</strong> (${escaparHtml(m.rol)})</span>
+          <span>${escaparHtml(m.hora)} · ${escaparHtml(m.motor || "Redis")}</span>
+        </div>
+        <div>${escaparHtml(m.texto)}</div>
+      </div>
+    `;
+  }
+
+  async function cambiarCanal() {
+    const canal = document.getElementById("canalSelect").value;
+    const feed = document.getElementById("chatFeed");
+    const form = document.getElementById("chatForm");
+    const aviso = document.getElementById("chatAvisoSoloLectura");
+
+    if (canal === "global") {
+      form.style.display = "none";
+      aviso.style.display = "block";
+    } else {
+      form.style.display = "flex";
+      aviso.style.display = "none";
+    }
+
+    feed.innerHTML = '<p class="muted">Cargando historial desde Redis...</p>';
+    try {
+      const resp = await fetch("/api/mensajes/historial?canal=" + encodeURIComponent(canal));
+      const data = await resp.json();
+      if (!data.ok || !data.mensajes.length) {
+        feed.innerHTML = '<p class="muted">No hay mensajes en este canal todavía.</p>';
+      } else {
+        feed.innerHTML = data.mensajes.map(renderMensajeHtml).join("");
+        feed.scrollTop = feed.scrollHeight;
+      }
+    } catch (e) {
+      feed.innerHTML = '<p class="muted">No se pudo cargar el historial.</p>';
+    }
+  }
+
+  async function enviarMensajeChat(ev) {
+    ev.preventDefault();
+    const canal = document.getElementById("canalSelect").value;
+    const input = document.getElementById("chatInput");
+    const texto = input.value.trim();
+    if (!texto) return;
+    input.value = "";
+    try {
+      const resp = await fetch("/api/mensajes/enviar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ canal: canal, texto: texto })
+      });
+      const data = await resp.json();
+      if (!data.ok) alert(data.mensaje);
+    } catch (e) {
+      alert("Error al enviar mensaje.");
+    }
+  }
+
+  function conectarStreamMensajes() {
+    const evtSource = new EventSource("/api/mensajes/stream");
+    evtSource.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.tipo === "conectado") return;
+        const canalActual = document.getElementById("canalSelect").value;
+        if (msg.canal === canalActual) {
+          const feed = document.getElementById("chatFeed");
+          if (feed.querySelector("p.muted")) feed.innerHTML = "";
+          feed.insertAdjacentHTML("beforeend", renderMensajeHtml(msg));
+          feed.scrollTop = feed.scrollHeight;
+        } else {
+          document.getElementById("canalInfo").textContent = "Nuevo mensaje en " + msg.canal;
+        }
+      } catch (e) {}
+    };
+  }
+
+  cambiarCanal();
+  conectarStreamMensajes();
+</script>
+{% endblock %}

@@ -1,0 +1,260 @@
+{% extends "base.html" %}
+{% block title %}Panel del Profesor | Talleres UPIICSA{% endblock %}
+
+{% block content %}
+<div class="card">
+  <div class="flex-between">
+    <div>
+      <h2>Taller Asignado: {{ taller }}</h2>
+      <p class="muted">Instructor: {{ profesor.nombre }} ({{ profesor._id }})</p>
+    </div>
+    <div class="inline-form">
+      <span class="badge badge-info">Alumnos inscritos: {{ alumnos|length }}</span>
+      {% if redis_activo %}
+        <span class="badge badge-success">Redis Pub/Sub Activo</span>
+      {% else %}
+        <span class="badge badge-warning">Redis desconectado</span>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="grid-2">
+  <!-- Generador y Proyección de QR -->
+  <div class="card">
+    <h2>Código QR de Pase de Lista</h2>
+    <p class="muted" style="margin-bottom:0.85rem;">
+      Proyecta este código para que tus alumnos lo escaneen y validen su asistencia mediante reconocimiento facial (<strong>face-api.js</strong>).
+    </p>
+
+    <form method="POST" action="{{ url_for('profesor_generar_qr') }}" class="inline-form" style="margin-bottom:1rem;">
+      <label for="minutos" style="margin:0;">Vigencia:</label>
+      <select name="minutos" id="minutos" style="width:auto;">
+        <option value="15">15 minutos</option>
+        <option value="30" selected>30 minutos</option>
+        <option value="60">60 minutos</option>
+        <option value="120">2 horas</option>
+      </select>
+      <button type="submit" class="btn btn-primary btn-sm">Generar Nuevo QR</button>
+    </form>
+
+    {% if sesion_qr and qr_img_b64 %}
+      <div class="qr-display">
+        <img src="data:image/png;base64,{{ qr_img_b64 }}" alt="Código QR de Pase de Lista">
+        <p style="margin-top:0.7rem; font-weight:600;">Escanea para registrar asistencia en {{ taller }}</p>
+        <p class="muted" style="word-break:break-all; margin:0.35rem 0;">
+          Enlace directo: <a href="{{ qr_url }}" target="_blank" style="color:var(--guinda);">{{ qr_url }}</a>
+        </p>
+        <form method="POST" action="{{ url_for('profesor_cerrar_qr', token=sesion_qr.token) }}" style="margin-top:0.75rem;">
+          <button type="submit" class="btn btn-danger btn-sm">Cerrar Sesión QR</button>
+        </form>
+      </div>
+    {% else %}
+      <div class="alert alert-info">No hay un código QR activo. Haz clic en <strong>Generar Nuevo QR</strong> para abrir el pase de lista.</div>
+    {% endif %}
+  </div>
+
+  <!-- Mensajería en Vivo del Taller (Redis Pub/Sub) -->
+  <div class="card">
+    <div class="flex-between" style="margin-bottom:0.65rem;">
+      <h2>Mensajería en Vivo (Redis Pub/Sub)</h2>
+      <select id="profCanalSelect" style="width:auto;" onchange="cargarMensajesProf()">
+        <option value="{{ canal_taller }}">Canal: {{ taller }}</option>
+        <option value="global">Avisos Globales</option>
+      </select>
+    </div>
+    <p class="muted" style="margin-bottom:0.65rem;">
+      Envía avisos a tus alumnos y recibe notificaciones instantáneas de asistencias e inscripciones vía Redis.
+    </p>
+
+    <div id="profChatFeed" class="chat-feed">
+      <p class="muted">Cargando mensajes...</p>
+    </div>
+
+    <form id="profChatForm" class="chat-form" onsubmit="enviarMensajeProf(event)">
+      <input type="text" id="profChatInput" placeholder="Enviar aviso al grupo de {{ taller }}..." maxlength="500">
+      <button type="submit" class="btn btn-primary btn-sm">Publicar</button>
+    </form>
+  </div>
+</div>
+
+<!-- Asistencias de Hoy en Tiempo Real -->
+<div class="card">
+  <div class="flex-between" style="margin-bottom:0.75rem;">
+    <h2>Asistencias de Hoy ({{ hoy }})</h2>
+    <button type="button" class="btn btn-secondary btn-sm" onclick="actualizarAsistencias()">Actualizar</button>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Boleta</th>
+          <th>Alumno</th>
+          <th>Hora</th>
+          <th>Similitud</th>
+        </tr>
+      </thead>
+      <tbody id="tablaAsistenciasBody">
+        {% for a in asistencias_hoy %}
+        <tr>
+          <td>{{ a.id_alumno }}</td>
+          <td><strong>{{ a.nombre_alumno }}</strong></td>
+          <td>{{ a.hora }}</td>
+          <td><span class="badge badge-success">{{ a.get('similitud_facial', a.get('similitud_aws', '-')) }}%</span></td>
+        </tr>
+        {% else %}
+        <tr>
+          <td colspan="4" class="muted">Aún no hay asistencias registradas hoy.</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Lista de Alumnos Inscritos en su Taller -->
+<div class="card">
+  <h2>Lista de Alumnos en {{ taller }}</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Boleta</th>
+          <th>Nombre Completo</th>
+          <th>Carrera</th>
+          <th>Fecha Inscripción</th>
+          <th>Biometría</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for al in alumnos %}
+        <tr>
+          <td>{{ al.id_alumno }}</td>
+          <td><strong>{{ al.nombre }}</strong></td>
+          <td>{{ al.carrera }}</td>
+          <td>{{ al.fecha_inscripcion }}</td>
+          <td>
+            {% if al.biometria %}
+              <span class="badge badge-success">Enrolado</span>
+            {% else %}
+              <span class="badge badge-warning">Pendiente</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr>
+          <td colspan="5" class="muted">No hay alumnos inscritos en este taller todavía.</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const CANAL_TALLER = "{{ canal_taller }}";
+
+  function escaparHtml(str) {
+    const div = document.createElement("div");
+    div.textContent = str || "";
+    return div.innerHTML;
+  }
+
+  function renderMsgProf(m) {
+    const clase = m.tipo === "sistema" ? "msg-sistema" : (m.tipo === "aviso" ? "msg-aviso" : "");
+    return `
+      <div class="chat-msg ${clase}">
+        <div class="chat-meta">
+          <span><strong>${escaparHtml(m.remitente_nombre)}</strong> (${escaparHtml(m.rol)})</span>
+          <span>${escaparHtml(m.hora)} · ${escaparHtml(m.motor || "Redis")}</span>
+        </div>
+        <div>${escaparHtml(m.texto)}</div>
+      </div>
+    `;
+  }
+
+  async function cargarMensajesProf() {
+    const canal = document.getElementById("profCanalSelect").value;
+    const feed = document.getElementById("profChatFeed");
+    const form = document.getElementById("profChatForm");
+    form.style.display = canal === "global" ? "none" : "flex";
+
+    try {
+      const resp = await fetch("/api/mensajes/historial?canal=" + encodeURIComponent(canal));
+      const data = await resp.json();
+      if (!data.ok || !data.mensajes.length) {
+        feed.innerHTML = '<p class="muted">Sin mensajes en este canal todavía.</p>';
+      } else {
+        feed.innerHTML = data.mensajes.map(renderMsgProf).join("");
+        feed.scrollTop = feed.scrollHeight;
+      }
+    } catch (e) {}
+  }
+
+  async function enviarMensajeProf(ev) {
+    ev.preventDefault();
+    const canal = document.getElementById("profCanalSelect").value;
+    const input = document.getElementById("profChatInput");
+    const texto = input.value.trim();
+    if (!texto) return;
+    input.value = "";
+    try {
+      const resp = await fetch("/api/mensajes/enviar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ canal: canal, texto: texto })
+      });
+      const data = await resp.json();
+      if (!data.ok) alert(data.mensaje);
+    } catch (e) {}
+  }
+
+  async function actualizarAsistencias() {
+    try {
+      const resp = await fetch("/api/profesor/asistencias-hoy");
+      const data = await resp.json();
+      const tbody = document.getElementById("tablaAsistenciasBody");
+      if (!data.asistencias.length) {
+        tbody.innerHTML = '<tr><td colspan="4" class="muted">Aún no hay asistencias registradas hoy.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = data.asistencias.map(a => `
+        <tr>
+          <td>${a.id_alumno}</td>
+          <td><strong>${a.nombre_alumno}</strong></td>
+          <td>${a.hora}</td>
+          <td><span class="badge badge-success">${a.similitud}%</span></td>
+        </tr>
+      `).join("");
+    } catch (e) {}
+  }
+
+  function conectarStreamProf() {
+    const evtSource = new EventSource("/api/mensajes/stream");
+    evtSource.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.tipo === "conectado") return;
+        const canalActual = document.getElementById("profCanalSelect").value;
+        if (msg.canal === canalActual) {
+          const feed = document.getElementById("profChatFeed");
+          if (feed.querySelector("p.muted")) feed.innerHTML = "";
+          feed.insertAdjacentHTML("beforeend", renderMsgProf(msg));
+          feed.scrollTop = feed.scrollHeight;
+        }
+        // Si llega evento de asistencia por Redis Pub/Sub, refresca la tabla al instante
+        if (msg.canal === CANAL_TALLER && msg.tipo === "sistema") {
+          actualizarAsistencias();
+        }
+      } catch (e) {}
+    };
+  }
+
+  cargarMensajesProf();
+  conectarStreamProf();
+  setInterval(actualizarAsistencias, 10000);
+</script>
+{% endblock %}

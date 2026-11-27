@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Iniciar Sesión | Talleres UPIICSA{% endblock %}
+
+{% block content %}
+<div class="auth-wrapper">
+  <div class="card">
+    <h2>Acceso al Sistema de Talleres</h2>
+    <p class="muted" style="margin-bottom: 1rem;">
+      Conectado a MongoDB Atlas (USERS_DB, INSCRIPTIONS_DB, BIOMETRICS_DB) y reconocimiento facial con face-api.js.
+    </p>
+
+    <div class="role-tabs">
+      <button type="button" class="role-tab active" data-rol="alumno" onclick="seleccionarRol('alumno')">Alumno</button>
+      <button type="button" class="role-tab" data-rol="profesor" onclick="seleccionarRol('profesor')">Profesor</button>
+      <button type="button" class="role-tab" data-rol="admin" onclick="seleccionarRol('admin')">Admin</button>
+    </div>
+
+    <form method="POST" action="{{ url_for('login') }}">
+      <input type="hidden" name="rol" id="rolInput" value="alumno">
+
+      <div class="form-group">
+        <label id="idLabel" for="user_id">Número de Boleta</label>
+        <input type="text" id="user_id" name="user_id" placeholder="Ej. 2023601234" required>
+      </div>
+
+      <div class="form-group">
+        <label for="password">Contraseña</label>
+        <input type="password" id="password" name="password" placeholder="Ingresa tu contraseña" required>
+      </div>
+
+      <button type="submit" class="btn btn-primary" style="width: 100%;">Iniciar Sesión</button>
+    </form>
+
+    <p class="muted" style="margin-top: 1.1rem; text-align: center;">
+      ¿Eres alumno nuevo? <a href="{{ url_for('registro') }}" style="color: var(--guinda); font-weight: 600;">Regístrate aquí</a>
+    </p>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  function seleccionarRol(rol) {
+    document.getElementById("rolInput").value = rol;
+    document.querySelectorAll(".role-tab").forEach(btn => {
+      btn.classList.toggle("active", btn.dataset.rol === rol);
+    });
+    const label = document.getElementById("idLabel");
+    const input = document.getElementById("user_id");
+    if (rol === "alumno") {
+      label.textContent = "Número de Boleta";
+      input.placeholder = "Ej. 2023601234";
+    } else if (rol === "profesor") {
+      label.textContent = "ID de Profesor";
+      input.placeholder = "Ej. PROF-1001";
+    } else {
+      label.textContent = "ID de Administrador";
+      input.placeholder = "Ej. ADMIN-001";
+    }
+  }
+</script>
+{% endblock %}
